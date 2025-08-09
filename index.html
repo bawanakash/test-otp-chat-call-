@@ -1,0 +1,342 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>OTP Chat & Call</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link rel="manifest" href="manifest.json">
+  <style>
+    body { font-family: Arial, sans-serif; margin:0; padding:0; background:#e9ecef; }
+    .page { max-width: 400px; margin: auto; padding: 20px; background: white; border-radius: 8px; margin-top: 40px; box-shadow: 0 0 10px #ccc; display: none; }
+    .page.active { display: flex; flex-direction: column; }
+    #messages { 
+      flex:1; 
+      overflow-y: auto; 
+      border: 1px solid #ccc; 
+      padding: 10px; 
+      margin-bottom: 10px; 
+      background:#f8f9fa; 
+      border-radius:5px;
+      min-height: 200px; /* This ensures the message box is always visible */
+    }
+    #messages div { 
+      margin-bottom:8px; 
+      padding: 8px; 
+      border-radius: 10px;
+      max-width: 80%;
+      word-wrap: break-word;
+    }
+    .me { 
+      background-color: #dcf8c6; 
+      text-align: right; 
+      margin-left: auto;
+    }
+    .other { 
+      background-color: #f0f0f0; 
+      text-align: left; 
+      margin-right: auto;
+    }
+    input, button { padding: 10px; font-size: 16px; width: 100%; margin-bottom: 10px; border-radius: 5px; border:1px solid #ccc; }
+    button { background: #007bff; color: white; border:none; cursor:pointer; }
+    button:hover { background: #0056b3; }
+    #call-options-container { display: flex; flex-wrap: wrap; justify-content: space-between; }
+    #call-options-container button { width: 49%; margin-bottom: 10px; }
+    #call-controls { display: flex; flex-wrap: wrap; justify-content: space-between; }
+    #call-controls button { width: 32%; margin-bottom: 10px; }
+    #videos { display: flex; justify-content: center; margin-bottom: 10px; }
+    #localVideo, #remoteVideo { width: 100%; max-width: 200px; height: auto; border: 1px solid #ccc; background: #f8f9fa; }
+    #call-status { text-align: center; font-weight: bold; margin-bottom: 10px; }
+  </style>
+</head>
+<body>
+
+<div id="selection" class="page active">
+  <h2>Choose an Option</h2>
+  <button onclick="goToPage('chat-input')">Message</button>
+  <button onclick="goToPage('call-page')">Call</button>
+</div>
+
+<div id="chat-input" class="page">
+  <h2>Enter Room to Message</h2>
+  <input id="chatRoomInput" placeholder="Room Code (any code)" />
+  <button onclick="joinChatRoom()">Join/Create Room</button>
+</div>
+
+<div id="chat-session" class="page">
+  <h2>OTP Chat Room: <span id="chatRoomName"></span></h2>
+  <div id="messages"></div>
+  <input id="msgInput" placeholder="Type message..." />
+  <button onclick="sendMessage()">Send</button>
+</div>
+
+<div id="call-page" class="page">
+  <h2>Start or Join a Call</h2>
+  <input id="mobileNumberInput" type="tel" placeholder="Enter mobile number" />
+  <div id="call-options-container">
+    <button id="sendCallButton" onclick="sendCall()">Send Call</button>
+    <button id="receiveCallButton" onclick="receiveCall()">Receive Call</button>
+  </div>
+
+  <div id="call-active-ui" style="display: none;">
+    <p id="call-status"></p>
+    <div id="videos">
+      <video id="localVideo" autoplay playsinline></video>
+      <video id="remoteVideo" autoplay playsinline></video>
+    </div>
+    <div id="call-controls">
+      <button id="muteButton" onclick="toggleMute()">Mute</button>
+      <button id="cameraButton" onclick="toggleCamera()">Camera Off</button>
+      <button id="hangupButton" onclick="hangup()">Hang Up</button>
+    </div>
+  </div>
+</div>
+
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-database-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-messaging-compat.js"></script>
+
+<script>
+  // Your Firebase config
+  const firebaseConfig = {
+    apiKey: "AIzaSyChlNNjST_Gt9TtThaHTyXlzqdr1oAoG3U",
+    authDomain: "otp-chat--bawan.firebaseapp.com",
+    databaseURL: "https://otp-chat--bawan-default-rtdb.asia-southeast1.firebasedatabase.app",
+    projectId: "otp-chat--bawan",
+    storageBucket: "otp-chat--bawan.appspot.com",
+    messagingSenderId: "24716338942",
+    appId: "1:24716338942:web:6fb688b826459b68bce7af"
+  };
+  firebase.initializeApp(firebaseConfig);
+  const db = firebase.database();
+  const messaging = firebase.messaging();
+
+  let userName = "";
+  let room = "";
+  let messagesDiv = document.getElementById('messages');
+  let fcmToken = null;
+
+  // PWA Service Worker Registration
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('/sw.js').then((registration) => {
+        messaging.getToken({ serviceWorkerRegistration: registration, vapidKey: 'BM3FkF0fT96L0X-S8c3C0n3O8M0b9n3O9I6v0n8k9N0J9I0b_qT7S5u2N3' })
+          .then((token) => {
+            fcmToken = token;
+            console.log('FCM Token:', fcmToken);
+          })
+          .catch((err) => {
+            console.log('Unable to get FCM token. ', err);
+          });
+      }).catch(error => console.log('Service Worker registration failed:', error));
+    });
+  }
+
+  // --- Page Navigation ---
+  function goToPage(pageId) {
+    if (pageId === 'chat-input' || pageId === 'call-page') {
+      userName = prompt("Enter your name:");
+      if (!userName) {
+        alert("Name is required to proceed.");
+        return;
+      }
+      
+      if (Notification.permission !== 'granted') {
+        Notification.requestPermission();
+      }
+    }
+
+    // Hide all pages and show the requested one
+    document.querySelectorAll('.page').forEach(page => page.classList.remove('active'));
+    document.getElementById(pageId).classList.add('active');
+  }
+
+  // --- Chat Functions ---
+  function joinChatRoom() {
+    room = document.getElementById('chatRoomInput').value.trim();
+    if (!room) {
+      alert("Please enter a room code");
+      return;
+    }
+    
+    // Switch to the chat session page
+    goToPage('chat-session');
+    
+    document.getElementById('chatRoomName').textContent = room;
+    messagesDiv = document.getElementById('messages');
+    listenMessages();
+  }
+
+  function listenMessages() {
+    const msgsRef = db.ref('rooms/' + room + '/messages');
+    msgsRef.off();
+    msgsRef.on('child_added', snapshot => {
+      const msg = snapshot.val();
+      const msgDiv = document.createElement('div');
+      msgDiv.textContent = msg.name + ": " + msg.text;
+      msgDiv.className = (msg.name === userName) ? 'me' : 'other';
+      messagesDiv.appendChild(msgDiv);
+      messagesDiv.scrollTop = messagesDiv.scrollHeight;
+    });
+  }
+
+  function sendMessage() {
+    const textInput = document.getElementById('msgInput');
+    const text = textInput.value.trim();
+    if (!text) return;
+    const msgsRef = db.ref('rooms/' + room + '/messages');
+    msgsRef.push({ name: userName, text: text });
+    textInput.value = '';
+  }
+
+  // --- Call Functions (WebRTC) ---
+  const sendCallButton = document.getElementById('sendCallButton');
+  const receiveCallButton = document.getElementById('receiveCallButton');
+  const hangupButton = document.getElementById('hangupButton');
+  const muteButton = document.getElementById('muteButton');
+  const cameraButton = document.getElementById('cameraButton');
+  const callStatus = document.getElementById('call-status');
+  const callActiveUI = document.getElementById('call-active-ui');
+  const callOptionsContainer = document.getElementById('call-options-container');
+  const mobileNumberInput = document.getElementById('mobileNumberInput');
+  const localVideo = document.getElementById('localVideo');
+  const remoteVideo = document.getElementById('remoteVideo');
+
+  let localStream;
+  let remoteStream;
+  let peerConnection;
+  let roomRef;
+  const servers = {
+    iceServers: [
+      { urls: 'stun:stun.l.google.com:19302' },
+    ],
+  };
+
+  async function createPeerConnection() {
+    peerConnection = new RTCPeerConnection(servers);
+    localStream.getTracks().forEach((track) => {
+      peerConnection.addTrack(track, localStream);
+    });
+    peerConnection.ontrack = (event) => {
+      remoteVideo.srcObject = event.streams[0];
+    };
+    peerConnection.onicecandidate = (event) => {
+      if (event.candidate) {
+        roomRef.child('calleeCandidates').push(event.candidate.toJSON());
+      }
+    };
+  }
+  
+  async function sendCall() {
+    room = mobileNumberInput.value.trim();
+    if (!room) {
+      alert("Please enter a mobile number.");
+      return;
+    }
+
+    // Save FCM token to database under a user ID (mobile number)
+    if (fcmToken) {
+        db.ref('users/' + room).set({ token: fcmToken });
+    }
+    
+    callOptionsContainer.style.display = 'none';
+    callActiveUI.style.display = 'block';
+    callStatus.textContent = `Calling...`;
+    
+    roomRef = db.ref('call/' + room);
+    
+    localStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+    localVideo.srcObject = localStream;
+    await createPeerConnection();
+
+    const offer = await peerConnection.createOffer();
+    await peerConnection.setLocalDescription(offer);
+    await roomRef.child('offer').set({ name: userName, sdp: peerConnection.localDescription });
+    
+    peerConnection.onicecandidate = (event) => {
+      if (event.candidate) {
+        roomRef.child('callerCandidates').push(event.candidate.toJSON());
+      }
+    };
+    
+    roomRef.child('answer').on('value', async (snapshot) => {
+      const answer = snapshot.val();
+      if (answer && !peerConnection.currentRemoteDescription) {
+        await peerConnection.setRemoteDescription(new RTCSessionDescription(answer));
+        callStatus.textContent = 'Connected';
+      }
+    });
+
+    roomRef.child('calleeCandidates').on('child_added', (snapshot) => {
+      const candidate = new RTCIceCandidate(snapshot.val());
+      peerConnection.addIceCandidate(candidate);
+    });
+  }
+
+  async function receiveCall() {
+    room = mobileNumberInput.value.trim();
+    if (!room) {
+      alert("Please enter a mobile number.");
+      return;
+    }
+    
+    // Save FCM token to database under a user ID (mobile number)
+    if (fcmToken) {
+        db.ref('users/' + room).set({ token: fcmToken });
+    }
+
+    callOptionsContainer.style.display = 'none';
+    callActiveUI.style.display = 'block';
+    callStatus.textContent = 'Waiting for call...';
+
+    roomRef = db.ref('call/' + room);
+    roomRef.child('offer').on('value', async (snapshot) => {
+      const offerData = snapshot.val();
+      if (offerData && offerData.sdp && !peerConnection) {
+        callStatus.textContent = `Incoming Call from ${offerData.name}...`;
+
+        localStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+        localVideo.srcObject = localStream;
+        await createPeerConnection();
+
+        await peerConnection.setRemoteDescription(new RTCSessionDescription(offerData.sdp));
+        const answer = await peerConnection.createAnswer();
+        await peerConnection.setLocalDescription(answer);
+        await roomRef.child('answer').set(peerConnection.localDescription);
+
+        roomRef.child('callerCandidates').on('child_added', (snapshot) => {
+          const candidate = new RTCIceCandidate(snapshot.val());
+          peerConnection.addIceCandidate(candidate);
+        });
+      }
+    });
+  }
+
+  function toggleMute() {
+    localStream.getAudioTracks()[0].enabled = !localStream.getAudioTracks()[0].enabled;
+    muteButton.textContent = localStream.getAudioTracks()[0].enabled ? 'Mute' : 'Unmute';
+  }
+
+  function toggleCamera() {
+    localStream.getVideoTracks()[0].enabled = !localStream.getVideoTracks()[0].enabled;
+    cameraButton.textContent = localStream.getVideoTracks()[0].enabled ? 'Camera Off' : 'Camera On';
+  }
+
+  async function hangup() {
+    if (localStream) {
+      localStream.getTracks().forEach(track => track.stop());
+    }
+    if (peerConnection) {
+      peerConnection.close();
+    }
+    if (roomRef) {
+      roomRef.remove();
+    }
+    localVideo.srcObject = null;
+    remoteVideo.srcObject = null;
+    
+    callOptionsContainer.style.display = 'block';
+    callActiveUI.style.display = 'none';
+  }
+</script>
+
+</body>
+</html>
